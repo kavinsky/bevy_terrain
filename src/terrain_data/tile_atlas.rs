@@ -5,7 +5,7 @@ use crate::{
     terrain::TerrainConfig,
     terrain_data::{
         Attachment, AttachmentData, AttachmentLabel, AttachmentTile, AttachmentTileWithData,
-        DefaultLoader, TileTree, TileTreeEntry,
+        TileTree, TileTreeEntry,
     },
     terrain_view::TerrainViewComponents,
 };
@@ -56,7 +56,7 @@ struct TileState {
 /// The [`u32`] can be used for accessing the attached data in systems by the CPU
 /// and in shaders by the GPU.
 #[derive(Component)]
-#[require(Transform, Visibility, NoFrustumCulling, DefaultLoader)]
+#[require(Transform, Visibility, NoFrustumCulling)]
 #[cfg_attr(feature = "high_precision", require(GridCell))]
 pub struct TileAtlas {
     pub(crate) attachments: HashMap<AttachmentLabel, Attachment>, // stores the attachment data
@@ -65,7 +65,8 @@ pub struct TileAtlas {
     existing_tiles: HashSet<TileCoordinate>,
     pub(crate) uploading_tiles: Vec<AttachmentTileWithData>,
     pub(crate) downloading_tiles: Vec<Task<AttachmentTileWithData>>,
-    pub(crate) to_load: Vec<AttachmentTile>,
+    /// Attachments waiting to be loaded; a custom loader pops from here (see `TerrainSettings::default_loader`).
+    pub to_load: Vec<AttachmentTile>,
 
     pub(crate) lod_count: u32,
     pub(crate) min_height: f32,
@@ -112,11 +113,9 @@ impl TileAtlas {
     }
 
     pub(crate) fn get_best_tile(&self, tile_coordinate: TileCoordinate) -> TileTreeEntry {
+        // A tile that is not in the dataset falls back to its closest loaded ancestor, like a tile
+        // that is still loading (engine change: regional bakes only hold the tiles of the region).
         let mut best_tile_coordinate = tile_coordinate;
-
-        if !self.existing_tiles.contains(&tile_coordinate) {
-            return TileTreeEntry::default();
-        }
 
         loop {
             if best_tile_coordinate == TileCoordinate::INVALID {
@@ -140,7 +139,7 @@ impl TileAtlas {
         }
     }
 
-    pub(crate) fn tile_loaded(&mut self, tile: AttachmentTile, data: AttachmentData) {
+    pub fn tile_loaded(&mut self, tile: AttachmentTile, data: AttachmentData) {
         if let Some(tile_state) = self.tile_states.get_mut(&tile.coordinate) {
             tile_state.state = match tile_state.state {
                 LoadingState::Loading(1) => LoadingState::Loaded,

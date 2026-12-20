@@ -43,6 +43,7 @@
 //!
 //! [^note]: Some of these claims are not yet fully implemented.
 
+mod ron_asset;
 pub mod debug;
 pub mod formats;
 pub mod math;

@@ -24,13 +24,15 @@ use bevy::{
         render_resource::*,
     },
 };
-use bevy_common_assets::ron::RonAssetPlugin;
+use crate::ron_asset::RonAssetPlugin;
 use big_space::prelude::*;
 
 #[derive(Resource)]
 pub struct TerrainSettings {
     pub attachments: Vec<AttachmentLabel>,
     pub atlas_size: u32,
+    /// Insert the TIFF `DefaultLoader` on spawned terrains; false when the app loads tiles itself.
+    pub default_loader: bool,
 }
 
 impl Default for TerrainSettings {
@@ -38,6 +40,7 @@ impl Default for TerrainSettings {
         Self {
             attachments: vec![AttachmentLabel::Height],
             atlas_size: 1028,
+            default_loader: true,
         }
     }
 }
@@ -54,6 +57,7 @@ impl TerrainSettings {
         Self {
             attachments,
             atlas_size: 1028,
+            default_loader: true,
         }
     }
 }

@@ -68,6 +68,10 @@ pub(crate) fn spawn_terrains<M: Material>(
                     ))
                     .id();
 
+                if settings.default_loader {
+                    commands.entity(terrain).insert(crate::terrain_data::DefaultLoader::default());
+                }
+
                 commands.entity(root).add_child(terrain);
 
                 tile_trees.insert(

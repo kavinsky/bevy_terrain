@@ -42,6 +42,8 @@ pub enum AttachmentFormat {
     Rgb8U,
     /// Four channels  8 bit unsigned integer
     Rgba8U,
+    /// Four channels  8 bit unsigned integer, linear (data, not color)
+    Rgba8ULinear,
     /// One channel  16 bit unsigned integer
     R16U,
     /// One channel  16 bit integer
@@ -58,6 +60,7 @@ impl FromStr for AttachmentFormat {
         match s.trim() {
             "rg8u" => Ok(Self::Rgb8U),
             "rgba8u" => Ok(Self::Rgba8U),
+            "rgba8ul" => Ok(Self::Rgba8ULinear),
             "r16u" => Ok(Self::R16U),
             "r16i" => Ok(Self::R16I),
             "r32f" => Ok(Self::R32F),
@@ -71,6 +74,7 @@ impl AttachmentFormat {
         match self {
             AttachmentFormat::Rgb8U => TextureFormat::Rgba8UnormSrgb,
             AttachmentFormat::Rgba8U => TextureFormat::Rgba8UnormSrgb,
+            AttachmentFormat::Rgba8ULinear => TextureFormat::Rgba8Unorm,
             AttachmentFormat::R16U => TextureFormat::R16Unorm,
             AttachmentFormat::R16I => TextureFormat::R16Snorm,
             AttachmentFormat::Rg16U => TextureFormat::Rg16Unorm,
@@ -82,6 +86,7 @@ impl AttachmentFormat {
         match self {
             AttachmentFormat::Rgb8U => TextureFormat::Rgba8Unorm,
             AttachmentFormat::Rgba8U => TextureFormat::Rgba8Unorm,
+            AttachmentFormat::Rgba8ULinear => TextureFormat::Rgba8Unorm,
             AttachmentFormat::R16U => TextureFormat::R16Uint,
             AttachmentFormat::R16I => TextureFormat::R16Uint,
             AttachmentFormat::Rg16U => TextureFormat::Rg16Uint,
@@ -93,6 +98,7 @@ impl AttachmentFormat {
         match self {
             AttachmentFormat::Rgb8U => 4,
             AttachmentFormat::Rgba8U => 4,
+            AttachmentFormat::Rgba8ULinear => 4,
             AttachmentFormat::R16U => 2,
             AttachmentFormat::R16I => 2,
             AttachmentFormat::Rg16U => 4,
@@ -159,7 +165,7 @@ impl AttachmentData {
                     .map(|chunk| [chunk[0], chunk[1], chunk[2], 255])
                     .collect_vec(),
             ),
-            AttachmentFormat::Rgba8U => Self::Rgba8U(cast_slice(data).to_vec()),
+            AttachmentFormat::Rgba8U | AttachmentFormat::Rgba8ULinear => Self::Rgba8U(cast_slice(data).to_vec()),
             AttachmentFormat::R16U => Self::R16U(cast_slice(data).to_vec()),
             AttachmentFormat::R16I => Self::R16I(cast_slice(data).to_vec()),
             AttachmentFormat::Rg16U => Self::Rg16U(cast_slice(data).to_vec()),
@@ -180,8 +186,8 @@ impl AttachmentData {
 
 #[derive(Clone, Debug, Default)]
 pub struct AttachmentTile {
-    pub(crate) coordinate: TileCoordinate,
-    pub(crate) label: AttachmentLabel,
+    pub coordinate: TileCoordinate,
+    pub label: AttachmentLabel,
 }
 
 #[derive(Clone)]
