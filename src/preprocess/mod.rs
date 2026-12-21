@@ -12,7 +12,7 @@ pub(crate) use self::mipmap::*;
 // use bevy::{
 //     prelude::*,
 //     render::{
-//         Render, RenderApp, RenderSet,
+//         Render, RenderApp, RenderSystems,
 //         graph::CameraDriverLabel,
 //         render_graph::{self, RenderGraph, RenderLabel},
 //         render_resource::*,
@@ -285,9 +285,9 @@ pub(crate) use self::mipmap::*;
 //             .add_systems(
 //                 Render,
 //                 (
-//                     queue_terrain_preprocess.in_set(RenderSet::Queue),
+//                     queue_terrain_preprocess.in_set(RenderSystems::Queue),
 //                     GpuPreprocessor::prepare
-//                         .in_set(RenderSet::PrepareAssets)
+//                         .in_set(RenderSystems::PrepareAssets)
 //                         .before(GpuTileAtlas::prepare),
 //                 ),
 //             );

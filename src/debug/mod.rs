@@ -306,15 +306,15 @@ pub(crate) fn debug_lighting(mut commands: Commands) {
         },
         Transform::from_xyz(-1.0, 1.0, -3.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    commands.insert_resource(AmbientLight {
+    commands.insert_resource(GlobalAmbientLight {
         brightness: 100.0,
         ..default()
     });
 }
 
-pub fn debug_window(mut window: Query<&mut Window, With<PrimaryWindow>>) {
-    let mut window = window.single_mut().unwrap();
-    window.cursor_options.visible = true; // false;
+pub fn debug_window(mut cursor: Query<&mut bevy::window::CursorOptions, With<PrimaryWindow>>) {
+    let mut cursor = cursor.single_mut().unwrap();
+    cursor.visible = true; // false;
 }
 
 #[derive(Resource, Default)]
@@ -339,7 +339,7 @@ fn finish_loading_images(
 ) {
     loading_images.0.retain(|&(id, dimension, format)| {
         if asset_server.load_state(id).is_loaded() {
-            let image = images.get_mut(id).unwrap();
+            let mut image = images.get_mut(id).unwrap();
             image.texture_descriptor.dimension = dimension;
             image.texture_descriptor.format = format;
 

@@ -1,5 +1,5 @@
 //! Vendoring change: replaces `bevy_common_assets::ron::RonAssetPlugin` (the fork it came from is gone).
-use bevy::asset::{io::Reader, ron, Asset, AssetApp, AssetLoader, LoadContext};
+use bevy::asset::{io::Reader, Asset, AssetApp, AssetLoader, LoadContext};
 use bevy::prelude::*;
 use std::marker::PhantomData;
 
@@ -26,6 +26,7 @@ where
     }
 }
 
+#[derive(TypePath)]
 struct RonAssetLoader<A> {
     extensions: &'static [&'static str],
     _marker: PhantomData<A>,

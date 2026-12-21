@@ -15,7 +15,9 @@ use bevy::{
         render_phase::{PhaseItem, RenderCommand, RenderCommandResult, TrackedRenderPass},
         render_resource::*,
         renderer::RenderDevice,
-        storage::ShaderStorageBuffer,
+        render_asset::RenderAssets,
+        storage::{GpuShaderBuffer, ShaderBuffer},
+        material_bind_groups::FallbackBuffer,
         sync_world::MainEntity,
     },
 };
@@ -29,11 +31,11 @@ pub struct IndirectBindGroup {
 #[derive(AsBindGroup)]
 pub struct PrepassViewBindGroup {
     #[storage(0, visibility(compute), read_only)]
-    pub(crate) terrain_view: Handle<ShaderStorageBuffer>,
+    pub(crate) terrain_view: Handle<ShaderBuffer>,
     #[storage(1, visibility(compute))]
-    pub(crate) approximate_height: Handle<ShaderStorageBuffer>,
+    pub(crate) approximate_height: Handle<ShaderBuffer>,
     #[storage(2, visibility(compute), read_only)]
-    pub(crate) tile_tree: Handle<ShaderStorageBuffer>,
+    pub(crate) tile_tree: Handle<ShaderBuffer>,
     #[storage(3, visibility(compute), buffer)]
     pub(crate) final_tiles: Buffer,
     #[storage(4, visibility(compute), buffer)]
@@ -46,11 +48,11 @@ pub struct PrepassViewBindGroup {
 pub struct TerrainViewBindGroup {
     // Todo: replace with updatable uniform buffer
     #[storage(0, visibility(vertex, fragment), read_only)]
-    pub(crate) terrain_view: Handle<ShaderStorageBuffer>,
+    pub(crate) terrain_view: Handle<ShaderBuffer>,
     #[storage(1, visibility(vertex, fragment), read_only)]
-    pub(crate) approximate_height: Handle<ShaderStorageBuffer>,
+    pub(crate) approximate_height: Handle<ShaderBuffer>,
     #[storage(2, visibility(vertex, fragment), read_only)]
-    pub(crate) tile_tree: Handle<ShaderStorageBuffer>,
+    pub(crate) tile_tree: Handle<ShaderBuffer>,
     #[storage(3, visibility(vertex, fragment), read_only, buffer)]
     pub(crate) geometry_tiles: Buffer,
 }
@@ -82,7 +84,7 @@ pub(crate) struct PrepassState {
 
 #[derive(Default, ShaderType)]
 pub struct TileTreeUniform {
-    #[size(runtime)]
+    #[shader(size(runtime))]
     pub(crate) entries: Vec<TileTreeEntry>,
 }
 
@@ -226,6 +228,9 @@ impl GpuTerrainView {
 
     pub(crate) fn prepare_terrain_view(
         device: Res<RenderDevice>,
+        pipeline_cache: Res<PipelineCache>,
+        fallback_buffer: Res<FallbackBuffer>,
+        shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
         prepass_pipeline: Res<TerrainTilingPrepassPipelines>,
         mut gpu_terrain_views: ResMut<TerrainViewComponents<GpuTerrainView>>,
         mut param: StaticSystemParam<<TerrainViewBindGroup as AsBindGroup>::Param>,
@@ -233,8 +238,11 @@ impl GpuTerrainView {
         for gpu_terrain_view in &mut gpu_terrain_views.values_mut() {
             // Todo: be smarter about bind group recreation
             let bind_group = gpu_terrain_view.terrain_view.as_bind_group(
-                &prepass_pipeline.terrain_view_layout,
+                &prepass_pipeline.terrain_view_layout_desc,
                 &device,
+                &pipeline_cache,
+                &fallback_buffer,
+                &shader_buffers,
                 &mut param,
             );
             gpu_terrain_view.terrain_view_bind_group = bind_group.ok().map(|b| b.bind_group);
@@ -243,6 +251,9 @@ impl GpuTerrainView {
 
     pub(crate) fn prepare_indirect(
         device: Res<RenderDevice>,
+        pipeline_cache: Res<PipelineCache>,
+        fallback_buffer: Res<FallbackBuffer>,
+        shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
         prepass_pipeline: Res<TerrainTilingPrepassPipelines>,
         mut gpu_terrain_views: ResMut<TerrainViewComponents<GpuTerrainView>>,
         mut param: StaticSystemParam<<IndirectBindGroup as AsBindGroup>::Param>,
@@ -253,7 +264,14 @@ impl GpuTerrainView {
             if bind_group.is_none() {
                 *bind_group = gpu_terrain_view
                     .indirect
-                    .as_bind_group(&prepass_pipeline.indirect_layout, &device, &mut param)
+                    .as_bind_group(
+                        &prepass_pipeline.indirect_layout_desc,
+                        &device,
+                        &pipeline_cache,
+                        &fallback_buffer,
+                        &shader_buffers,
+                        &mut param,
+                    )
                     .ok()
                     .map(|b| b.bind_group);
             }
@@ -262,6 +280,9 @@ impl GpuTerrainView {
 
     pub(crate) fn prepare_refine_tiles(
         device: Res<RenderDevice>,
+        pipeline_cache: Res<PipelineCache>,
+        fallback_buffer: Res<FallbackBuffer>,
+        shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
         prepass_pipeline: Res<TerrainTilingPrepassPipelines>,
         mut gpu_terrain_views: ResMut<TerrainViewComponents<GpuTerrainView>>,
         mut param: StaticSystemParam<<PrepassViewBindGroup as AsBindGroup>::Param>,
@@ -269,8 +290,11 @@ impl GpuTerrainView {
         for gpu_terrain_view in gpu_terrain_views.values_mut() {
             // Todo: be smarter about bind group recreation
             let bind_group = gpu_terrain_view.prepass_view.as_bind_group(
-                &prepass_pipeline.prepass_view_layout,
+                &prepass_pipeline.prepass_view_layout_desc,
                 &device,
+                &pipeline_cache,
+                &fallback_buffer,
+                &shader_buffers,
                 &mut param,
             );
             gpu_terrain_view.prepass_view_bind_group = bind_group.ok().map(|b| b.bind_group);
@@ -288,8 +312,8 @@ impl<const I: usize, P: PhaseItem> RenderCommand<P> for SetTerrainViewBindGroup<
     #[inline]
     fn render<'w>(
         item: &P,
-        view: ROQueryItem<'w, Self::ViewQuery>,
-        _: Option<ROQueryItem<'w, Self::ItemQuery>>,
+        view: ROQueryItem<'w, '_, Self::ViewQuery>,
+        _: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
         gpu_terrain_views: SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
@@ -314,8 +338,8 @@ impl<P: PhaseItem> RenderCommand<P> for DrawTerrainCommand {
     #[inline]
     fn render<'w>(
         item: &P,
-        view: ROQueryItem<'w, Self::ViewQuery>,
-        _: Option<ROQueryItem<'w, Self::ItemQuery>>,
+        view: ROQueryItem<'w, '_, Self::ViewQuery>,
+        _: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
         gpu_terrain_views: SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {

@@ -7,7 +7,7 @@ use crate::{
     },
 };
 use bevy::{
-    platform_support::collections::HashMap,
+    platform::collections::HashMap,
     prelude::*,
     render::{
         Extract, MainWorld,
@@ -217,7 +217,7 @@ impl GpuTileAtlas {
 
                             rx.recv().await.unwrap();
 
-                            let mut data = buffer_slice.get_mapped_range().to_vec();
+                            let mut data = buffer_slice.get_mapped_range().unwrap().to_vec();
 
                             download_buffer.unmap();
                             drop(download_buffer);

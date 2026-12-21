@@ -1,37 +1,35 @@
 use crate::{
-    render::{TerrainPass, TerrainViewDepthTexture},
+    render::{TerrainViewDepthTexture, terrain_pass},
     shaders::PICKING_SHADER,
 };
 use bevy::{
     asset::RenderAssetUsages,
-    core_pipeline::core_3d::graph::Core3d,
-    ecs::{component::HookContext, query::QueryItem, world::DeferredWorld},
+    core_pipeline::{Core3d, Core3dSystems},
+    ecs::{lifecycle::HookContext, query::QueryItem, world::DeferredWorld},
     prelude::*,
     render::{
         RenderApp,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
+        sync_component::SyncComponent,
         gpu_readback::{Readback, ReadbackComplete},
         render_asset::RenderAssets,
-        render_graph::{
-            self, NodeRunError, RenderGraphApp, RenderGraphContext, RenderLabel, ViewNodeRunner,
-        },
         render_resource::{
             binding_types::{
                 storage_buffer, texture_2d_multisampled, texture_depth_2d_multisampled,
             },
             *,
         },
-        renderer::{RenderContext, RenderDevice},
-        storage::{GpuShaderStorageBuffer, ShaderStorageBuffer},
+        renderer::{RenderContext, ViewQuery},
+        storage::{GpuShaderBuffer, ShaderBuffer},
     },
     window::PrimaryWindow,
 };
 use big_space::prelude::*;
 
 pub fn picking_system(
-    mut buffers: ResMut<Assets<ShaderStorageBuffer>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
     window: Query<&Window, With<PrimaryWindow>>,
-    camera: Query<(&Camera, &GlobalTransform, &GridCell, &PickingData)>,
+    camera: Query<(&Camera, &GlobalTransform, &CellCoord, &PickingData)>,
 ) {
     let Ok(window) = window.single() else {
         return;
@@ -42,20 +40,20 @@ pub fn picking_system(
     let cursor_coords = Vec2::new(position.x, window.size().y - position.y) / window.size();
 
     for (camera, global_transform, &cell, picking_data) in &camera {
-        let buffer = buffers.get_mut(&picking_data.buffer).unwrap();
+        let mut buffer = buffers.get_mut(&picking_data.buffer).unwrap();
         let data = GpuPickingData {
             cursor_coords,
             depth: 0.0,
             stencil: 255,
-            world_from_clip: global_transform.compute_matrix() * camera.clip_from_view().inverse(),
+            world_from_clip: global_transform.to_matrix() * camera.clip_from_view().inverse(),
             cell: IVec3::new(cell.x, cell.y, cell.z),
         };
-        buffer.set_data(data);
+        crate::util::set_shader_data(&mut buffer, data);
     }
 }
 
 pub fn picking_readback(
-    trigger: Trigger<ReadbackComplete>,
+    trigger: On<ReadbackComplete>,
     mut picking_data: Query<&mut PickingData>,
 ) {
     let GpuPickingData {
@@ -68,9 +66,9 @@ pub fn picking_readback(
 
     let ndc_coords = (2.0 * cursor_coords - 1.0).extend(depth);
 
-    let mut picking_data = picking_data.get_mut(trigger.target()).unwrap();
+    let mut picking_data = picking_data.get_mut(trigger.entity).unwrap();
     picking_data.cursor_coords = cursor_coords;
-    picking_data.cell = GridCell::new(cell.x, cell.y, cell.z);
+    picking_data.cell = CellCoord::new(cell.x, cell.y, cell.z);
     picking_data.translation = (depth > 0.0).then(|| world_from_clip.project_point3(ndc_coords));
     picking_data.world_from_clip = world_from_clip;
 
@@ -80,18 +78,18 @@ pub fn picking_readback(
 }
 
 pub fn picking_hook(mut world: DeferredWorld, context: HookContext) {
-    let mut buffers = world.resource_mut::<Assets<ShaderStorageBuffer>>();
-    let mut buffer = ShaderStorageBuffer::with_size(
-        GpuPickingData::min_size().get() as usize,
+    let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
+    let mut buffer = ShaderBuffer::with_size(
+        GpuPickingData::min_size().get(),
         RenderAssetUsages::default(),
     );
-    buffer.buffer_description.usage |= BufferUsages::COPY_SRC;
+    buffer.buffer_usage |= BufferUsages::COPY_SRC;
     let buffer = buffers.add(buffer);
 
     world
         .commands()
         .entity(context.entity)
-        .insert(Readback::buffer(buffer.clone_weak()))
+        .insert(Readback::buffer(buffer.clone()))
         .observe(picking_readback);
 
     let mut picking_data = world.get_mut::<PickingData>(context.entity).unwrap();
@@ -102,24 +100,28 @@ pub fn picking_hook(mut world: DeferredWorld, context: HookContext) {
 #[component(on_add = picking_hook)]
 pub struct PickingData {
     pub cursor_coords: Vec2,
-    pub cell: GridCell,            // cell of floating origin (camera)
+    pub cell: CellCoord,            // cell of floating origin (camera)
     pub translation: Option<Vec3>, // relative to floating origin cell
     pub world_from_clip: Mat4,
-    buffer: Handle<ShaderStorageBuffer>,
+    buffer: Handle<ShaderBuffer>,
 }
 
-impl ExtractComponent for PickingData {
+impl SyncComponent<RenderApp> for PickingData {
+    type Target = GpuPickingBuffer;
+}
+
+impl ExtractComponent<RenderApp> for PickingData {
     type QueryData = &'static PickingData;
     type QueryFilter = ();
     type Out = GpuPickingBuffer;
 
-    fn extract_component(data: QueryItem<'_, Self::QueryData>) -> Option<Self::Out> {
+    fn extract_component(data: QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
         Some(GpuPickingBuffer(data.buffer.id()))
     }
 }
 
 #[derive(Component)]
-pub struct GpuPickingBuffer(AssetId<ShaderStorageBuffer>);
+pub struct GpuPickingBuffer(AssetId<ShaderBuffer>);
 
 #[derive(Default, Debug, Clone, ShaderType)]
 pub struct GpuPickingData {
@@ -133,16 +135,15 @@ pub struct GpuPickingData {
 #[derive(Resource)]
 pub struct PickingPipeline {
     id: CachedComputePipelineId,
-    layout: BindGroupLayout,
+    layout: BindGroupLayoutDescriptor,
 }
 
 impl FromWorld for PickingPipeline {
     fn from_world(world: &mut World) -> Self {
-        let device = world.resource::<RenderDevice>();
         let pipeline_cache = world.resource::<PipelineCache>();
 
-        let layout = device.create_bind_group_layout(
-            None,
+        let layout = BindGroupLayoutDescriptor::new(
+            "terrain_picking_layout",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::COMPUTE,
                 (
@@ -156,66 +157,48 @@ impl FromWorld for PickingPipeline {
         let id = pipeline_cache.queue_compute_pipeline(ComputePipelineDescriptor {
             label: None,
             layout: vec![layout.clone()],
-            push_constant_ranges: Vec::new(),
             shader: world.load_asset(PICKING_SHADER),
-            shader_defs: vec![],
-            entry_point: "pick".into(),
-            zero_initialize_workgroup_memory: false,
+            entry_point: Some("pick".into()),
+            ..default()
         });
 
         Self { id, layout }
     }
 }
 
-#[derive(Debug, Hash, Default, PartialEq, Eq, Clone, RenderLabel)]
-pub struct PickingPass;
+/// Reads depth and stencil under the cursor after the terrain pass (compute, Core3d).
+pub fn picking_pass(
+    view: ViewQuery<(&GpuPickingBuffer, &TerrainViewDepthTexture)>,
+    pipeline_cache: Res<PipelineCache>,
+    picking_pipeline: Res<PickingPipeline>,
+    buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    mut ctx: RenderContext,
+) {
+    let (picking_buffer, depth) = view.into_inner();
 
-impl render_graph::ViewNode for PickingPass {
-    type ViewQuery = (&'static GpuPickingBuffer, &'static TerrainViewDepthTexture);
+    let Some(pipeline) = pipeline_cache.get_compute_pipeline(picking_pipeline.id) else {
+        return;
+    };
+    let Some(buffer) = buffers.get(picking_buffer.0) else {
+        return;
+    };
 
-    fn run<'w>(
-        &self,
-        _graph: &mut RenderGraphContext,
-        context: &mut RenderContext<'w>,
-        (picking_buffer, depth): QueryItem<'w, Self::ViewQuery>,
-        world: &'w World,
-    ) -> Result<(), NodeRunError> {
-        let pipeline_cache = world.resource::<PipelineCache>();
-        let picking_pipeline = world.resource::<PickingPipeline>();
-        let buffer = world.resource::<RenderAssets<GpuShaderStorageBuffer>>();
+    let bind_group = ctx.render_device().create_bind_group(
+        None,
+        &pipeline_cache.get_bind_group_layout(&picking_pipeline.layout),
+        &BindGroupEntries::sequential((
+            buffer.buffer.as_entire_binding(),
+            &depth.depth_view,
+            &depth.stencil_view,
+        )),
+    );
 
-        let Some(pipeline) = pipeline_cache.get_compute_pipeline(picking_pipeline.id) else {
-            return Ok(());
-        };
-
-        let Some(buffer) = buffer.get(picking_buffer.0) else {
-            return Ok(());
-        };
-
-        let bind_group = context.render_device().create_bind_group(
-            None,
-            &picking_pipeline.layout,
-            &BindGroupEntries::sequential((
-                buffer.buffer.as_entire_binding(),
-                &depth.depth_view,
-                &depth.stencil_view,
-            )),
-        );
-
-        context.add_command_buffer_generation_task(move |device| {
-            let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
-
-            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.set_pipeline(pipeline);
-            pass.dispatch_workgroups(1, 1, 1);
-            drop(pass);
-
-            encoder.finish()
-        });
-
-        Ok(())
-    }
+    let mut pass = ctx
+        .command_encoder()
+        .begin_compute_pass(&ComputePassDescriptor::default());
+    pass.set_bind_group(0, &bind_group, &[]);
+    pass.set_pipeline(pipeline);
+    pass.dispatch_workgroups(1, 1, 1);
 }
 
 pub struct TerrainPickingPlugin;
@@ -224,16 +207,22 @@ impl Plugin for TerrainPickingPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            picking_system.after(TransformSystem::TransformPropagate),
+            picking_system.after(TransformSystems::Propagate),
         )
         .add_plugins(ExtractComponentPlugin::<PickingData>::default());
 
-        app.sub_app_mut(RenderApp)
-            .add_render_graph_node::<ViewNodeRunner<PickingPass>>(Core3d, PickingPass)
-            .add_render_graph_edge(Core3d, TerrainPass, PickingPass);
+        app.sub_app_mut(RenderApp).add_systems(
+            Core3d,
+            picking_pass
+                .after(terrain_pass)
+                .in_set(Core3dSystems::MainPass),
+        );
     }
     fn finish(&self, app: &mut App) {
-        app.sub_app_mut(RenderApp)
-            .init_resource::<PickingPipeline>();
+        app.sub_app_mut(RenderApp).add_systems(
+            bevy::render::RenderStartup,
+            crate::plugin::init_render_resource::<PickingPipeline>
+                .after(crate::plugin::TerrainPipelineSystems),
+        );
     }
 }

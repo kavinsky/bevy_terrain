@@ -1,19 +1,18 @@
 @group(0) @binding(0) var<uniform> index: u32;
 @group(0) @binding(1) var parent_texture: texture_2d_array<f32>;
 
-#ifdef RGB8U
+@if(RGB8U)
 @group(0) @binding(2) var child_texture: texture_storage_2d_array<rgba8unorm, write>;
-#else ifdef RGBA8U 
+@if(!RGB8U && RGBA8U)
 @group(0) @binding(2) var child_texture: texture_storage_2d_array<rgba8unorm, write>;
-#else ifdef R16U
+@if(!RGB8U && !RGBA8U && R16U)
 @group(0) @binding(2) var child_texture: texture_storage_2d_array<r16uint, write>;
-#else ifdef R16I
+@if(!RGB8U && !RGBA8U && !R16U && R16I)
 @group(0) @binding(2) var child_texture: texture_storage_2d_array<r16sint, write>;
-#else ifdef Rg16U
+@if(!RGB8U && !RGBA8U && !R16U && !R16I && Rg16U)
 @group(0) @binding(2) var child_texture: texture_storage_2d_array<rg16uint, write>;
-#else ifdef R32F
+@if(!RGB8U && !RGBA8U && !R16U && !R16I && !Rg16U && R32F)
 @group(0) @binding(2) var child_texture: texture_storage_2d_array<r32float, write>;
-#endif
 
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) invocation_id: vec3<u32>) {

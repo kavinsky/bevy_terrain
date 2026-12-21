@@ -1,9 +1,9 @@
 use crate::{
     formats::TiffLoader,
-    preprocess::{MipPipelines, MipPrepass},
+    preprocess::{MipPipelines, mip_prepass},
     render::{
-        DepthCopyPipeline, GpuTerrain, GpuTerrainView, TerrainItem, TerrainPass,
-        TerrainTilingPrepassPipelines, TilingPrepass, TilingPrepassItem, extract_terrain_phases,
+        DepthCopyPipeline, GpuTerrain, GpuTerrainView, TerrainItem, terrain_pass,
+        TerrainTilingPrepassPipelines, tiling_prepass, TilingPrepassItem, extract_terrain_phases,
         prepare_terrain_depth_textures, queue_tiling_prepass,
     },
     shaders::{InternalShaders, load_terrain_shaders},
@@ -14,18 +14,20 @@ use crate::{
     terrain_view::TerrainViewComponents,
 };
 use bevy::{
-    core_pipeline::core_3d::graph::{Core3d, Node3d},
+    core_pipeline::{
+        Core3d, Core3dSystems, core_3d::main_opaque_pass_3d,
+    },
     prelude::*,
     render::{
-        Render, RenderApp, RenderSet,
-        graph::CameraDriverLabel,
-        render_graph::{RenderGraph, RenderGraphApp, ViewNodeRunner},
+        Render, RenderApp, RenderSystems,
         render_phase::{DrawFunctions, ViewSortedRenderPhases, sort_phase_system},
         render_resource::*,
+        renderer::{RenderGraph, RenderGraphSystems},
     },
 };
 use crate::ron_asset::RonAssetPlugin;
-use big_space::prelude::*;
+#[cfg(feature = "high_precision")]
+use big_space::plugin::BigSpaceMinimalPlugins;
 
 #[derive(Resource)]
 pub struct TerrainSettings {
@@ -68,7 +70,7 @@ pub struct TerrainPlugin;
 impl Plugin for TerrainPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(feature = "high_precision")]
-        app.add_plugins(BigSpacePlugin::default());
+        app.add_plugins(BigSpaceMinimalPlugins);
 
         app.add_plugins(RonAssetPlugin::<TerrainConfig>::new(&["tc.ron"]))
             .init_asset::<TerrainConfig>()
@@ -93,7 +95,7 @@ impl Plugin for TerrainPlugin {
                         TileAtlas::update_terrain_buffer,
                     )
                         .chain()
-                        .after(TransformSystem::TransformPropagate),
+                        .after(TransformSystems::Propagate),
                 ),
             );
         app.sub_app_mut(RenderApp)
@@ -125,29 +127,30 @@ impl Plugin for TerrainPlugin {
                         GpuTerrainView::prepare_indirect,
                         GpuTerrainView::prepare_refine_tiles,
                     )
-                        .in_set(RenderSet::Prepare),
-                    sort_phase_system::<TerrainItem>.in_set(RenderSet::PhaseSort),
-                    prepare_terrain_depth_textures.in_set(RenderSet::PrepareResources),
-                    (queue_tiling_prepass, GpuTileAtlas::queue).in_set(RenderSet::Queue),
+                        .in_set(RenderSystems::Prepare),
+                    sort_phase_system::<TerrainItem>.in_set(RenderSystems::PhaseSort),
+                    prepare_terrain_depth_textures.in_set(RenderSystems::PrepareResources),
+                    (queue_tiling_prepass, GpuTileAtlas::queue).in_set(RenderSystems::Queue),
                     GpuTileAtlas::_cleanup
                         .before(World::clear_entities)
-                        .in_set(RenderSet::Cleanup),
+                        .in_set(RenderSystems::Cleanup),
                 ),
             )
-            .add_render_graph_node::<ViewNodeRunner<TerrainPass>>(Core3d, TerrainPass)
-            .add_render_graph_edges(
+            // Bevy 0.19+: render graph nodes are systems in the RenderGraph / Core3d schedules.
+            .add_systems(
+                RenderGraph,
+                (mip_prepass, tiling_prepass)
+                    .chain()
+                    // before camera_driver, which runs in RenderGraphSystems::Render
+                    .in_set(RenderGraphSystems::Begin),
+            )
+            .add_systems(
                 Core3d,
-                (Node3d::StartMainPass, TerrainPass, Node3d::MainOpaquePass),
+                terrain_pass
+                    .after(Core3dSystems::Prepass)
+                    .before(main_opaque_pass_3d)
+                    .in_set(Core3dSystems::MainPass),
             );
-
-        let mut render_graph = app
-            .sub_app_mut(RenderApp)
-            .world_mut()
-            .resource_mut::<RenderGraph>();
-        render_graph.add_node(MipPrepass, MipPrepass);
-        render_graph.add_node(TilingPrepass, TilingPrepass);
-        render_graph.add_node_edge(MipPrepass, TilingPrepass);
-        render_graph.add_node_edge(TilingPrepass, CameraDriverLabel);
     }
 
     fn finish(&self, app: &mut App) {
@@ -159,9 +162,25 @@ impl Plugin for TerrainPlugin {
 
         load_terrain_shaders(app, &attachments);
 
-        app.sub_app_mut(RenderApp)
-            .init_resource::<TerrainTilingPrepassPipelines>()
-            .init_resource::<MipPipelines>()
-            .init_resource::<DepthCopyPipeline>();
+        app.sub_app_mut(RenderApp).add_systems(
+            bevy::render::RenderStartup,
+            (
+                init_render_resource::<TerrainTilingPrepassPipelines>,
+                init_render_resource::<MipPipelines>,
+                init_render_resource::<DepthCopyPipeline>,
+            )
+                .chain()
+                .in_set(TerrainPipelineSystems)
+                .after(bevy::pbr::MeshPipelineSystems),
+        );
     }
+}
+
+/// Terrain pipelines are built in `RenderStartup`, once Bevy's own pipelines exist.
+#[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TerrainPipelineSystems;
+
+pub(crate) fn init_render_resource<T: Resource + FromWorld>(world: &mut World) {
+    let resource = T::from_world(world);
+    world.insert_resource(resource);
 }

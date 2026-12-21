@@ -1,9 +1,8 @@
-#define_import_path bevy_terrain::attachments
 
-#import bevy_terrain::types::{AtlasTile, TangentSpace, AttachmentConfig, SampleUV, WorldCoordinate}
-#import bevy_terrain::bindings::{terrain, terrain_view, terrain_sampler, attachments, height_attachment}
+import bevy_terrain::shaders::types::{AtlasTile, TangentSpace, AttachmentConfig, SampleUV, WorldCoordinate};
+import bevy_terrain::shaders::bindings::{terrain, terrain_view, terrain_sampler, attachments, height_attachment};
 
-#ifdef FRAGMENT
+@if(FRAGMENT)
 fn compute_sample_uv(tile: AtlasTile, attachment: AttachmentConfig) -> SampleUV {
     let uv    = tile.coordinate.uv * attachment.scale + attachment.offset;
     let lod   = log2(attachment.texture_size * max(length(tile.coordinate.uv_dx), length(tile.coordinate.uv_dy)));
@@ -13,26 +12,22 @@ fn compute_sample_uv(tile: AtlasTile, attachment: AttachmentConfig) -> SampleUV 
 
     return SampleUV(uv, dx, dy);
 }
-#else
+@if(!FRAGMENT)
 fn compute_sample_uv(tile: AtlasTile, attachment: AttachmentConfig) -> SampleUV {
     let uv = tile.coordinate.uv * attachment.scale + attachment.offset;
 
     return SampleUV(uv);
 }
-#endif
 
 fn sample_height(tile: AtlasTile) -> f32 {
     let uv = compute_sample_uv(tile, attachments.height);
 
-#ifdef FRAGMENT
-#ifdef SAMPLE_GRAD
+    @if(FRAGMENT && SAMPLE_GRAD)
     return terrain.height_scale * textureSampleGrad(height_attachment, terrain_sampler, uv.uv, tile.index, uv.dx, uv.dy).x;
-#else
+    @if(FRAGMENT && !SAMPLE_GRAD)
     return terrain.height_scale * textureSampleLevel(height_attachment, terrain_sampler, uv.uv, tile.index, tile.blend_ratio).x;
-#endif
-#else
+    @if(!FRAGMENT)
     return terrain.height_scale * textureSampleLevel(height_attachment, terrain_sampler, uv.uv, tile.index, 0.0).x;
-#endif
 }
 
 fn sample_height_mask(tile: AtlasTile) -> bool {
@@ -47,22 +42,25 @@ fn sample_height_mask(tile: AtlasTile) -> bool {
     return any(mask == vec4<u32>(0));
 }
 
-#ifdef FRAGMENT
+@if(FRAGMENT)
 fn sample_surface_gradient(tile: AtlasTile, tangent_space: TangentSpace) -> vec3<f32> {
     let attachment = attachments.height;
     let uv         = compute_sample_uv(tile, attachment);
     let scale      = max(length(uv.dx), length(uv.dy));
     let step       = 0.5 * scale;
 
-#ifdef SAMPLE_GRAD
+    @if(SAMPLE_GRAD)
     let height   = textureSampleGrad(height_attachment, terrain_sampler, uv.uv + vec2<f32>(-step, -step), tile.index, uv.dx, uv.dy).x;
+    @if(SAMPLE_GRAD)
     let height_u = textureSampleGrad(height_attachment, terrain_sampler, uv.uv + vec2<f32>( step, -step), tile.index, uv.dx, uv.dy).x;
+    @if(SAMPLE_GRAD)
     let height_v = textureSampleGrad(height_attachment, terrain_sampler, uv.uv + vec2<f32>(-step,  step), tile.index, uv.dx, uv.dy).x;
-#else
+    @if(!SAMPLE_GRAD)
     let height   = textureSampleLevel(height_attachment, terrain_sampler, uv.uv + vec2<f32>(-step, -step), tile.index, tile.blend_ratio).x;
+    @if(!SAMPLE_GRAD)
     let height_u = textureSampleLevel(height_attachment, terrain_sampler, uv.uv + vec2<f32>( step, -step), tile.index, tile.blend_ratio).x;
+    @if(!SAMPLE_GRAD)
     let height_v = textureSampleLevel(height_attachment, terrain_sampler, uv.uv + vec2<f32>(-step,  step), tile.index, tile.blend_ratio).x;
-#endif
 
     var height_duv = vec2<f32>(height_u - height, height_v - height) / scale;
 
@@ -105,7 +103,6 @@ fn sample_surface_gradient(tile: AtlasTile, tangent_space: TangentSpace) -> vec3
 
     return terrain.height_scale * tangent_space.scale * (height_dx * tangent_space.tangent_x + height_dy * tangent_space.tangent_y);
 }
-#endif
 
 fn compute_slope(world_normal: vec3<f32>, surface_gradient: vec3<f32>) -> f32 {
     let normal  = normalize(world_normal - surface_gradient);
