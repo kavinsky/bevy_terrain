@@ -1,5 +1,5 @@
 #[cfg(feature = "high_precision")]
-use big_space::{prelude::*, world_query::GridTransformItem};
+use big_space::{prelude::*, world_query::CellTransformItem};
 
 use bevy::{input::mouse::MouseMotion, math::DVec3, prelude::*};
 
@@ -46,10 +46,10 @@ pub fn debug_camera_controller(
     #[cfg(feature = "high_precision")] grids: Grids,
     time: Res<Time>,
     keyboard: Res<ButtonInput<KeyCode>>,
-    mut mouse_move: EventReader<MouseMotion>,
+    mut mouse_move: MessageReader<MouseMotion>,
     #[cfg(feature = "high_precision")] mut camera: Query<(
         Entity,
-        GridTransform,
+        CellTransform,
         &mut DebugCameraController,
     )>,
     #[cfg(not(feature = "high_precision"))] mut camera: Query<(
@@ -60,7 +60,7 @@ pub fn debug_camera_controller(
     #[cfg(feature = "high_precision")]
     let Ok((
         camera,
-        GridTransformItem {
+        CellTransformItem {
             mut transform,
             mut cell,
         },

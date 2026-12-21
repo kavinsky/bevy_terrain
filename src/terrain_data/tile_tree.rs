@@ -11,9 +11,8 @@ use bevy::{
     prelude::*,
     render::{
         gpu_readback::{Readback, ReadbackComplete},
-        primitives::Frustum,
         render_resource::{BufferUsages, ShaderType},
-        storage::ShaderStorageBuffer,
+        storage::ShaderBuffer,
     },
 };
 use big_space::prelude::*;
@@ -130,9 +129,9 @@ pub struct TileTree {
     pub(crate) approximate_height: f32,
     pub(crate) order: u32,
 
-    pub(crate) tile_tree_buffer: Handle<ShaderStorageBuffer>,
-    pub(crate) terrain_view_buffer: Handle<ShaderStorageBuffer>,
-    pub(crate) approximate_height_buffer: Handle<ShaderStorageBuffer>,
+    pub(crate) tile_tree_buffer: Handle<ShaderBuffer>,
+    pub(crate) terrain_view_buffer: Handle<ShaderBuffer>,
+    pub(crate) approximate_height_buffer: Handle<ShaderBuffer>,
 }
 
 impl TileTree {
@@ -142,7 +141,7 @@ impl TileTree {
         view_config: &TerrainViewConfig,
         terrain_view: (Entity, Entity),
         commands: &mut Commands,
-        buffers: &mut Assets<ShaderStorageBuffer>, // Todo: solve this dependency with a component hook in the future
+        buffers: &mut Assets<ShaderBuffer>, // Todo: solve this dependency with a component hook in the future
     ) -> Self {
         let data = Array4::default((
             config.shape.face_count() as usize,
@@ -151,23 +150,23 @@ impl TileTree {
             view_config.tree_size as usize,
         ));
 
-        let terrain_view_buffer = buffers.add(ShaderStorageBuffer::with_size(
-            TerrainViewUniform::min_size().get() as usize,
+        let terrain_view_buffer = buffers.add(ShaderBuffer::with_size(
+            TerrainViewUniform::min_size().get(),
             RenderAssetUsages::all(),
         ));
-        let tile_tree_buffer = buffers.add(ShaderStorageBuffer::with_size(
-            data.len() * size_of::<TileTreeEntry>(),
+        let tile_tree_buffer = buffers.add(ShaderBuffer::with_size(
+            (data.len() * size_of::<TileTreeEntry>()) as u64,
             RenderAssetUsages::all(),
         ));
 
-        let mut approximate_height_buffer = ShaderStorageBuffer::from(0.0);
-        approximate_height_buffer.buffer_description.usage |= BufferUsages::COPY_SRC;
+        let mut approximate_height_buffer = ShaderBuffer::new(vec![0.0f32], RenderAssetUsages::default());
+        approximate_height_buffer.buffer_usage |= BufferUsages::COPY_SRC;
         let approximate_height_buffer = buffers.add(approximate_height_buffer);
 
         commands
             .spawn((
                 TerrainViewKey(terrain_view),
-                Readback::buffer(approximate_height_buffer.clone_weak()),
+                Readback::buffer(approximate_height_buffer.clone()),
             ))
             .observe(Self::approximate_height_readback);
 
@@ -328,7 +327,7 @@ impl TileTree {
         camera: Query<&Camera>,
         mut tile_trees: ResMut<TerrainViewComponents<TileTree>>,
         #[cfg(feature = "high_precision")] grids: Grids,
-        #[cfg(feature = "high_precision")] views: Query<(&Transform, &GridCell)>,
+        #[cfg(feature = "high_precision")] views: Query<(&Transform, &CellCoord)>,
         #[cfg(not(feature = "high_precision"))] view_transforms: Query<&Transform>,
     ) {
         for (&(_, view), tile_tree) in tile_trees.iter_mut() {
@@ -339,10 +338,10 @@ impl TileTree {
             // Todo: transform should be global transform?
 
             let clip_from_view = camera.clip_from_view();
-            let world_from_view = transform.compute_matrix();
+            let world_from_view = transform.to_matrix();
             let clip_from_world = clip_from_view * world_from_view.inverse();
 
-            let half_spaces = Frustum::from_clip_from_world(&clip_from_world)
+            let half_spaces = bevy::shape::ViewFrustum::from_clip_from_world(&clip_from_world)
                 .half_spaces
                 .map(|space| space.normal_d());
 
@@ -384,25 +383,34 @@ impl TileTree {
 
     pub fn update_terrain_view_buffer(
         tile_trees: Res<TerrainViewComponents<TileTree>>,
-        mut buffers: ResMut<Assets<ShaderStorageBuffer>>,
+        mut buffers: ResMut<Assets<ShaderBuffer>>,
     ) {
         for tile_tree in tile_trees.values() {
-            let terrain_view_buffer = buffers.get_mut(&tile_tree.terrain_view_buffer).unwrap();
-            terrain_view_buffer.set_data(TerrainViewUniform::from(tile_tree));
+            {
+                let mut terrain_view_buffer =
+                    buffers.get_mut(&tile_tree.terrain_view_buffer).unwrap();
+                crate::util::set_shader_data(
+                    &mut terrain_view_buffer,
+                    TerrainViewUniform::from(tile_tree),
+                );
+            }
 
-            let tile_tree_buffer = buffers.get_mut(&tile_tree.tile_tree_buffer).unwrap();
-            tile_tree_buffer.set_data(TileTreeUniform {
-                entries: tile_tree.data.clone().into_iter().collect_vec(),
-            });
+            let mut tile_tree_buffer = buffers.get_mut(&tile_tree.tile_tree_buffer).unwrap();
+            crate::util::set_shader_data(
+                &mut tile_tree_buffer,
+                TileTreeUniform {
+                    entries: tile_tree.data.clone().into_iter().collect_vec(),
+                },
+            );
         }
     }
 
     pub fn approximate_height_readback(
-        trigger: Trigger<ReadbackComplete>,
+        trigger: On<ReadbackComplete>,
         terrain_view: Query<&TerrainViewKey>,
         mut tile_trees: ResMut<TerrainViewComponents<TileTree>>,
     ) {
-        let TerrainViewKey(terrain_view) = terrain_view.get(trigger.target()).unwrap();
+        let TerrainViewKey(terrain_view) = terrain_view.get(trigger.entity).unwrap();
         let tile_tree = tile_trees.get_mut(terrain_view).unwrap();
         tile_tree.approximate_height = trigger.event().to_shader_type();
     }

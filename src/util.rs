@@ -150,7 +150,10 @@ impl<T: ShaderType + WriteInto> GpuBuffer<T> {
             let mut buffer = queue
                 .write_buffer_with(&self.buffer, 0, value.size())
                 .unwrap();
-            self.buffer_type.write(value, &mut buffer);
+            // wgpu 30: the view is write-only; encode into a scratch buffer and copy it in.
+            let mut bytes = vec![0u8; value.size().get() as usize];
+            self.buffer_type.write(value, &mut bytes);
+            buffer.copy_from_slice(&bytes);
         }
     }
 }
@@ -169,4 +172,17 @@ impl<'a, T> IntoBinding<'a> for &'a GpuBuffer<T> {
     fn into_binding(self) -> BindingResource<'a> {
         self.buffer.as_entire_binding()
     }
+}
+
+/// Bevy 0.20 dropped `ShaderBuffer::set_data`: encode `value` with encase and store the bytes.
+pub(crate) fn set_shader_data<T>(
+    buffer: &mut bevy::render::storage::ShaderBuffer,
+    value: T,
+) where
+    T: bevy::render::render_resource::ShaderType
+        + bevy::render::render_resource::encase::internal::WriteInto,
+{
+    let mut bytes = bevy::render::render_resource::encase::StorageBuffer::new(Vec::<u8>::new());
+    bytes.write(&value).unwrap();
+    buffer.data = bevy::render::storage::ShaderBuffer::new(bytes.into_inner(), buffer.asset_usage).data;
 }

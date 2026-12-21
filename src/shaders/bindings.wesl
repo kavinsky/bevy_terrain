@@ -1,7 +1,6 @@
-#define_import_path bevy_terrain::bindings
 
-#import bevy_terrain::types::{TerrainView, Terrain, TileTreeEntry, TileCoordinate, GeometryTile, AttachmentConfig, TerrainModelApproximation, IndirectBuffer, PrepassState}
-#import bevy_render::view::View;
+import bevy_terrain::shaders::types::{TerrainView, Terrain, TileTreeEntry, TileCoordinate, GeometryTile, AttachmentConfig, TerrainModelApproximation, IndirectBuffer, PrepassState};
+import bevy_render::view::View;
 
 struct Attachments {
     {0}: AttachmentConfig,
@@ -15,24 +14,32 @@ struct Attachments {
 }
 
 // refine tiles bindings
-#ifdef PREPASS
+@if(PREPASS)
 @group(0) @binding(0) var<storage> terrain_view: TerrainView;
+@if(PREPASS)
 @group(0) @binding(1) var<storage, read_write> approximate_height: f32;
+@if(PREPASS)
 @group(0) @binding(2) var<storage> tile_tree: array<TileTreeEntry>;
+@if(PREPASS)
 @group(0) @binding(3) var<storage, read_write> final_tiles: array<GeometryTile>;
+@if(PREPASS)
 @group(0) @binding(4) var<storage, read_write> temporary_tiles: array<TileCoordinate>;
+@if(PREPASS)
 @group(0) @binding(5) var<storage, read_write> state: PrepassState;
+@if(PREPASS)
 @group(2) @binding(0) var<storage, read_write> indirect_buffer: IndirectBuffer;
-#endif
 
 // terrain view bindings
-#ifndef PREPASS
+@if(!PREPASS)
 @group(0) @binding(0) var<uniform> view: View;
+@if(!PREPASS)
 @group(2) @binding(0) var<storage> terrain_view: TerrainView;
+@if(!PREPASS)
 @group(2) @binding(1) var<storage> approximate_height: f32;
+@if(!PREPASS)
 @group(2) @binding(2) var<storage> tile_tree: array<TileTreeEntry>;
+@if(!PREPASS)
 @group(2) @binding(3) var<storage> geometry_tiles: array<GeometryTile>;
-#endif
 
 // terrain bindings
 @group(1) @binding(0)  var<storage> terrain: Terrain;

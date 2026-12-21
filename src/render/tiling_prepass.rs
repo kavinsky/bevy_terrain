@@ -12,8 +12,8 @@ use crate::{
 };
 use bevy::{
     prelude::*,
+    shader::ShaderDefVal,
     render::{
-        render_graph::{self, RenderLabel},
         render_resource::*,
         renderer::{RenderContext, RenderDevice},
     },
@@ -125,10 +125,11 @@ impl TilingPrepassItem {
 
 #[derive(Resource)]
 pub struct TerrainTilingPrepassPipelines {
-    pub(crate) terrain_layout: BindGroupLayout,
-    pub(crate) terrain_view_layout: BindGroupLayout,
-    pub(crate) indirect_layout: BindGroupLayout,
-    pub(crate) prepass_view_layout: BindGroupLayout,
+    // Bevy 0.18+: pipelines and as_bind_group take layout descriptors.
+    pub(crate) terrain_layout_desc: BindGroupLayoutDescriptor,
+    pub(crate) terrain_view_layout_desc: BindGroupLayoutDescriptor,
+    pub(crate) indirect_layout_desc: BindGroupLayoutDescriptor,
+    pub(crate) prepass_view_layout_desc: BindGroupLayoutDescriptor,
     prepare_prepass_shader: Handle<Shader>,
     refine_tiles_shader: Handle<Shader>,
 }
@@ -137,19 +138,15 @@ impl FromWorld for TerrainTilingPrepassPipelines {
     fn from_world(world: &mut World) -> Self {
         let device = world.resource::<RenderDevice>();
 
-        let terrain_layout = TerrainBindGroup::bind_group_layout(device);
-        let terrain_view_layout = TerrainViewBindGroup::bind_group_layout(device);
-        let indirect_layout = IndirectBindGroup::bind_group_layout(device);
-        let prepass_view_layout = PrepassViewBindGroup::bind_group_layout(device);
 
         let prepare_prepass_shader = world.load_asset(PREPARE_PREPASS_SHADER);
         let refine_tiles_shader = world.load_asset(REFINE_TILES_SHADER);
 
         TerrainTilingPrepassPipelines {
-            terrain_view_layout,
-            indirect_layout,
-            prepass_view_layout,
-            terrain_layout,
+            terrain_layout_desc: TerrainBindGroup::bind_group_layout_descriptor(device),
+            terrain_view_layout_desc: TerrainViewBindGroup::bind_group_layout_descriptor(device),
+            indirect_layout_desc: IndirectBindGroup::bind_group_layout_descriptor(device),
+            prepass_view_layout_desc: PrepassViewBindGroup::bind_group_layout_descriptor(device),
             prepare_prepass_shader,
             refine_tiles_shader,
         }
@@ -168,35 +165,35 @@ impl SpecializedComputePipeline for TerrainTilingPrepassPipelines {
 
         if key.contains(TilingPrepassPipelineKey::REFINE_TILES) {
             layout = vec![
-                self.prepass_view_layout.clone(),
-                self.terrain_layout.clone(),
+                self.prepass_view_layout_desc.clone(),
+                self.terrain_layout_desc.clone(),
             ];
             shader = self.refine_tiles_shader.clone();
             entry_point = "refine_tiles".into();
         }
         if key.contains(TilingPrepassPipelineKey::PREPARE_ROOT) {
             layout = vec![
-                self.prepass_view_layout.clone(),
-                self.terrain_layout.clone(),
-                self.indirect_layout.clone(),
+                self.prepass_view_layout_desc.clone(),
+                self.terrain_layout_desc.clone(),
+                self.indirect_layout_desc.clone(),
             ];
             shader = self.prepare_prepass_shader.clone();
             entry_point = "prepare_root".into();
         }
         if key.contains(TilingPrepassPipelineKey::PREPARE_NEXT) {
             layout = vec![
-                self.prepass_view_layout.clone(),
-                self.terrain_layout.clone(),
-                self.indirect_layout.clone(),
+                self.prepass_view_layout_desc.clone(),
+                self.terrain_layout_desc.clone(),
+                self.indirect_layout_desc.clone(),
             ];
             shader = self.prepare_prepass_shader.clone();
             entry_point = "prepare_next".into();
         }
         if key.contains(TilingPrepassPipelineKey::PREPARE_RENDER) {
             layout = vec![
-                self.prepass_view_layout.clone(),
-                self.terrain_layout.clone(),
-                self.indirect_layout.clone(),
+                self.prepass_view_layout_desc.clone(),
+                self.terrain_layout_desc.clone(),
+                self.indirect_layout_desc.clone(),
             ];
             shader = self.prepare_prepass_shader.clone();
             entry_point = "prepare_render".into();
@@ -205,38 +202,32 @@ impl SpecializedComputePipeline for TerrainTilingPrepassPipelines {
         ComputePipelineDescriptor {
             label: Some("tiling_prepass_pipeline".into()),
             layout,
-            push_constant_ranges: default(),
             shader,
             shader_defs,
-            entry_point,
-            zero_initialize_workgroup_memory: false,
+            entry_point: Some(entry_point),
+            ..default()
         }
     }
 }
 
-#[derive(Debug, Hash, PartialEq, Eq, Clone, RenderLabel)]
-pub struct TilingPrepass;
-
-impl render_graph::Node for TilingPrepass {
-    fn run<'w>(
-        &self,
-        _graph: &mut render_graph::RenderGraphContext,
-        context: &mut RenderContext<'w>,
-        world: &'w World,
-    ) -> Result<(), render_graph::NodeRunError> {
-        let prepass_items = world.resource::<TerrainViewComponents<TilingPrepassItem>>();
-        let pipeline_cache = world.resource::<PipelineCache>();
-        let gpu_terrains = world.resource::<TerrainComponents<GpuTerrain>>();
-        let gpu_terrain_views = world.resource::<TerrainViewComponents<GpuTerrainView>>();
-        let debug = world.get_resource::<DebugTerrain>();
-
+/// Tiling prepass (compute): refines the geometry tiles of every terrain view.
+pub(crate) fn tiling_prepass(
+    prepass_items: Res<TerrainViewComponents<TilingPrepassItem>>,
+    pipeline_cache: Res<PipelineCache>,
+    gpu_terrains: Res<TerrainComponents<GpuTerrain>>,
+    gpu_terrain_views: Res<TerrainViewComponents<GpuTerrainView>>,
+    debug: Option<Res<DebugTerrain>>,
+    mut ctx: RenderContext,
+) {
         if debug.map(|debug| debug.freeze).unwrap_or(false) {
-            return Ok(());
+            return;
         }
 
-        context.add_command_buffer_generation_task(move |device| {
-            let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
-            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor::default());
+        {
+            let pipeline_cache = &*pipeline_cache;
+            let mut pass = ctx
+                .command_encoder()
+                .begin_compute_pass(&ComputePassDescriptor::default());
 
             for (&(terrain, view), prepass_item) in prepass_items.iter() {
                 let Some((
@@ -285,13 +276,7 @@ impl render_graph::Node for TilingPrepass {
                 pass.dispatch_workgroups(1, 1, 1);
             }
 
-            drop(pass);
-
-            encoder.finish()
-        });
-
-        Ok(())
-    }
+        }
 }
 
 pub(crate) fn queue_tiling_prepass(

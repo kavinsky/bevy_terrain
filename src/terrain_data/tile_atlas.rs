@@ -11,9 +11,10 @@ use crate::{
 };
 use bevy::{
     asset::RenderAssetUsages,
-    platform_support::collections::{HashMap, HashSet},
+    platform::collections::{HashMap, HashSet},
     prelude::*,
-    render::{render_resource::*, storage::ShaderStorageBuffer, view::NoFrustumCulling},
+    camera::visibility::NoFrustumCulling,
+    render::{render_resource::*, storage::ShaderBuffer},
     tasks::Task,
 };
 use big_space::prelude::*;
@@ -57,7 +58,7 @@ struct TileState {
 /// and in shaders by the GPU.
 #[derive(Component)]
 #[require(Transform, Visibility, NoFrustumCulling)]
-#[cfg_attr(feature = "high_precision", require(GridCell))]
+#[cfg_attr(feature = "high_precision", require(CellCoord))]
 pub struct TileAtlas {
     pub(crate) attachments: HashMap<AttachmentLabel, Attachment>, // stores the attachment data
     tile_states: HashMap<TileCoordinate, TileState>,
@@ -74,14 +75,14 @@ pub struct TileAtlas {
     pub(crate) height_scale: f32,
     pub(crate) shape: TerrainShape,
 
-    pub(crate) terrain_buffer: Handle<ShaderStorageBuffer>,
+    pub(crate) terrain_buffer: Handle<ShaderBuffer>,
 }
 
 impl TileAtlas {
     /// Creates a new tile_tree from a terrain config.
     pub fn new(
         config: &TerrainConfig,
-        buffers: &mut Assets<ShaderStorageBuffer>,
+        buffers: &mut Assets<ShaderBuffer>,
         settings: &TerrainSettings,
     ) -> Self {
         let attachments = config
@@ -90,8 +91,8 @@ impl TileAtlas {
             .map(|(label, attachment)| (label.clone(), Attachment::new(attachment, &config.path)))
             .collect();
 
-        let terrain_buffer = buffers.add(ShaderStorageBuffer::with_size(
-            TerrainUniform::min_size().get() as usize,
+        let terrain_buffer = buffers.add(ShaderBuffer::with_size(
+            TerrainUniform::min_size().get(),
             RenderAssetUsages::all(),
         ));
 
@@ -179,11 +180,14 @@ impl TileAtlas {
 
     pub fn update_terrain_buffer(
         mut tile_atlases: Query<(&mut TileAtlas, &GlobalTransform)>,
-        mut buffers: ResMut<Assets<ShaderStorageBuffer>>,
+        mut buffers: ResMut<Assets<ShaderBuffer>>,
     ) {
         for (tile_atlas, global_transform) in &mut tile_atlases {
-            let terrain_buffer = buffers.get_mut(&tile_atlas.terrain_buffer).unwrap();
-            terrain_buffer.set_data(TerrainUniform::new(&tile_atlas, global_transform));
+            let mut terrain_buffer = buffers.get_mut(&tile_atlas.terrain_buffer).unwrap();
+            crate::util::set_shader_data(
+                &mut terrain_buffer,
+                TerrainUniform::new(&tile_atlas, global_transform),
+            );
         }
     }
 

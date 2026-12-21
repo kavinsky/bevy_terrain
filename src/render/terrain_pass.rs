@@ -1,23 +1,19 @@
 use crate::shaders::DEPTH_COPY_SHADER;
 use bevy::{
-    core_pipeline::{
-        core_3d::CORE_3D_DEPTH_FORMAT, fullscreen_vertex_shader::fullscreen_shader_vertex_state,
-    },
-    ecs::query::QueryItem,
+    core_pipeline::{FullscreenShader, core_3d::CORE_3D_DEPTH_FORMAT},
     prelude::*,
     render::{
         Extract,
         camera::ExtractedCamera,
-        render_graph::{NodeRunError, RenderGraphContext, RenderLabel, ViewNode},
         render_phase::{
             CachedRenderPipelinePhaseItem, DrawFunctionId, PhaseItem, PhaseItemExtraIndex,
-            SortedPhaseItem, TrackedRenderPass, ViewSortedRenderPhases,
+            SortedPhaseItem, ViewSortedRenderPhases,
         },
         render_resource::{binding_types::texture_depth_2d_multisampled, *},
-        renderer::{RenderContext, RenderDevice},
+        renderer::{RenderContext, RenderDevice, ViewQuery},
         sync_world::MainEntity,
         texture::{CachedTexture, TextureCache},
-        view::{RetainedViewEntity, ViewDepthTexture, ViewTarget},
+        view::{ExtractedView, RetainedViewEntity, ViewDepthStencilTexture, ViewTarget},
     },
 };
 use std::ops::Range;
@@ -76,6 +72,12 @@ impl SortedPhaseItem for TerrainItem {
         u32::MAX - self.order
     }
 
+    fn recalculate_sort_keys(
+        _items: &mut indexmap::IndexMap<(Entity, MainEntity), Self, bevy::ecs::entity::EntityHash>,
+        _view: &ExtractedView,
+    ) {
+    }
+
     fn indexed(&self) -> bool {
         false
     }
@@ -90,23 +92,21 @@ impl CachedRenderPipelinePhaseItem for TerrainItem {
 pub fn extract_terrain_phases(
     mut terrain_phases: ResMut<ViewSortedRenderPhases<TerrainItem>>,
     cameras: Extract<Query<(Entity, &Camera), With<Camera3d>>>,
+    mut live_entities: Local<bevy::platform::collections::HashSet<RetainedViewEntity>>,
 ) {
-    terrain_phases.clear();
+    live_entities.clear();
 
     for (entity, camera) in &cameras {
         if !camera.is_active {
             continue;
         }
 
-        terrain_phases.insert(
-            RetainedViewEntity {
-                main_entity: entity.into(),
-                auxiliary_entity: Entity::PLACEHOLDER.into(),
-                subview_index: 0,
-            },
-            default(),
-        );
+        let retained_view_entity = RetainedViewEntity::new(entity.into(), None, 0);
+        terrain_phases.prepare_for_new_frame(retained_view_entity);
+        live_entities.insert(retained_view_entity);
     }
+
+    terrain_phases.retain(|view_entity, _| live_entities.contains(view_entity));
 }
 
 #[derive(Component)]
@@ -187,17 +187,16 @@ pub fn prepare_terrain_depth_textures(
 
 #[derive(Resource)]
 pub struct DepthCopyPipeline {
-    layout: BindGroupLayout,
+    layout: BindGroupLayoutDescriptor,
     id: CachedRenderPipelineId,
 }
 
 impl FromWorld for DepthCopyPipeline {
     fn from_world(world: &mut World) -> Self {
-        let device = world.resource::<RenderDevice>();
         let pipeline_cache = world.resource::<PipelineCache>();
 
-        let layout = device.create_bind_group_layout(
-            None,
+        let layout = BindGroupLayoutDescriptor::new(
+            "terrain_depth_copy_layout",
             &BindGroupLayoutEntries::sequential(
                 ShaderStages::FRAGMENT,
                 (texture_depth_2d_multisampled(),),
@@ -207,19 +206,17 @@ impl FromWorld for DepthCopyPipeline {
         let id = pipeline_cache.queue_render_pipeline(RenderPipelineDescriptor {
             label: None,
             layout: vec![layout.clone()],
-            push_constant_ranges: Vec::new(),
-            vertex: fullscreen_shader_vertex_state(),
+            vertex: world.resource::<FullscreenShader>().to_vertex_state(),
             fragment: Some(FragmentState {
                 shader: world.load_asset(DEPTH_COPY_SHADER),
-                shader_defs: vec![],
-                entry_point: "fragment".into(),
-                targets: vec![],
+                entry_point: Some("fragment".into()),
+                ..default()
             }),
             primitive: Default::default(),
             depth_stencil: Some(DepthStencilState {
                 format: CORE_3D_DEPTH_FORMAT,
-                depth_write_enabled: true,
-                depth_compare: CompareFunction::Always,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::Always),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -227,107 +224,79 @@ impl FromWorld for DepthCopyPipeline {
                 count: 4, // Todo: specialize per camera ...
                 ..Default::default()
             },
-            zero_initialize_workgroup_memory: false,
+            ..default()
         });
 
         Self { layout, id }
     }
 }
 
-#[derive(Debug, Hash, Default, PartialEq, Eq, Clone, RenderLabel)]
-pub struct TerrainPass;
+/// Terrain pass: draws the terrain phase into its own depth-stencil target, then copies that
+/// depth into the main view depth. Runs in `Core3d` before the main opaque pass.
+pub fn terrain_pass(
+    world: &World,
+    view: ViewQuery<(
+        &ExtractedCamera,
+        &ExtractedView,
+        &ViewTarget,
+        &ViewDepthStencilTexture,
+        &TerrainViewDepthTexture,
+    )>,
+    terrain_phases: Option<Res<ViewSortedRenderPhases<TerrainItem>>>,
+    pipeline_cache: Res<PipelineCache>,
+    depth_copy_pipeline: Res<DepthCopyPipeline>,
+    device: Res<RenderDevice>,
+    mut ctx: RenderContext,
+) {
+    let render_view = view.entity();
+    let (camera, extracted_view, target, depth, terrain_depth) = view.into_inner();
 
-impl ViewNode for TerrainPass {
-    type ViewQuery = (
-        Entity,
-        MainEntity,
-        &'static ExtractedCamera,
-        &'static ViewTarget,
-        &'static ViewDepthTexture,
-        &'static TerrainViewDepthTexture,
+    let Some(pipeline) = pipeline_cache.get_render_pipeline(depth_copy_pipeline.id) else {
+        return;
+    };
+    let Some(terrain_phase) = terrain_phases
+        .as_ref()
+        .and_then(|phases| phases.get(&extracted_view.retained_view_entity))
+    else {
+        return;
+    };
+    if terrain_phase.items.is_empty() {
+        return;
+    }
+
+    // Todo: prepare this in a separate system
+    let terrain_depth_view = terrain_depth.texture.create_view(&TextureViewDescriptor {
+        aspect: TextureAspect::DepthOnly,
+        ..default()
+    });
+    let depth_copy_bind_group = device.create_bind_group(
+        None,
+        &pipeline_cache.get_bind_group_layout(&depth_copy_pipeline.layout),
+        &BindGroupEntries::single(&terrain_depth_view),
     );
 
-    fn run<'w>(
-        &self,
-        _graph: &mut RenderGraphContext,
-        context: &mut RenderContext<'w>,
-        (render_view, main_view, camera, target, depth, terrain_depth): QueryItem<
-            'w,
-            Self::ViewQuery,
-        >,
-        world: &'w World,
-    ) -> Result<(), NodeRunError> {
-        let device = world.resource::<RenderDevice>();
-        let pipeline_cache = world.resource::<PipelineCache>();
-        let depth_copy_pipeline = world.resource::<DepthCopyPipeline>();
-
-        let Some(pipeline) = pipeline_cache.get_render_pipeline(depth_copy_pipeline.id) else {
-            return Ok(());
-        };
-
-        let Some(terrain_phase) = world
-            .get_resource::<ViewSortedRenderPhases<TerrainItem>>()
-            .and_then(|phase| {
-                phase.get(&RetainedViewEntity {
-                    main_entity: main_view.into(),
-                    auxiliary_entity: Entity::PLACEHOLDER.into(),
-                    subview_index: 0,
-                })
-            })
-        else {
-            return Ok(());
-        };
-
-        if terrain_phase.items.is_empty() {
-            return Ok(());
-        }
-
-        // Todo: prepare this in a separate system
-        let terrain_depth_view = terrain_depth.texture.create_view(&TextureViewDescriptor {
-            aspect: TextureAspect::DepthOnly,
+    let color_attachments = [Some(target.get_color_attachment())];
+    {
+        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("terrain_pass"),
+            color_attachments: &color_attachments,
+            depth_stencil_attachment: Some(terrain_depth.get_attachment()),
             ..default()
         });
-        let depth_copy_bind_group = device.create_bind_group(
-            None,
-            &depth_copy_pipeline.layout,
-            &BindGroupEntries::single(&terrain_depth_view),
-        );
-
-        // call this here, otherwise the order between passes is incorrect
-        let color_attachments = [Some(target.get_color_attachment())];
-        let terrain_depth_stencil_attachment = Some(terrain_depth.get_attachment());
-        let depth_stencil_attachment = Some(depth.get_attachment(StoreOp::Store));
-
-        context.add_command_buffer_generation_task(move |device| {
-            let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
-
-            let pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                label: Some("terrain_pass"),
-                color_attachments: &color_attachments,
-                depth_stencil_attachment: terrain_depth_stencil_attachment,
-                ..default()
-            });
-            let mut pass = TrackedRenderPass::new(&device, pass);
-
-            if let Some(viewport) = camera.viewport.as_ref() {
-                pass.set_camera_viewport(viewport);
-            }
-
-            terrain_phase.render(&mut pass, world, render_view).unwrap();
-            drop(pass);
-
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                depth_stencil_attachment,
-                ..default()
-            });
-            pass.set_bind_group(0, &depth_copy_bind_group, &[]);
-            pass.set_pipeline(pipeline);
-            pass.draw(0..3, 0..1);
-            drop(pass);
-
-            encoder.finish()
-        });
-
-        Ok(())
+        if let Some(viewport) = camera.viewport.as_ref() {
+            pass.set_camera_viewport(viewport);
+        }
+        if let Err(err) = terrain_phase.render(&mut pass, world, render_view) {
+            error!("terrain phase: {err:?}");
+        }
     }
+
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+        label: Some("terrain_depth_copy"),
+        depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+        ..default()
+    });
+    pass.set_bind_group(0, &depth_copy_bind_group, &[]);
+    pass.set_render_pipeline(pipeline);
+    pass.draw(0..3, 0..1);
 }

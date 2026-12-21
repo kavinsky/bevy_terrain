@@ -1,18 +1,17 @@
-#define_import_path bevy_terrain::fragment
 
-#import bevy_terrain::types::{Blend, Coordinate, WorldCoordinate, AtlasTile, TangentSpace}
-#import bevy_terrain::bindings::{terrain, terrain_view, geometry_tiles, approximate_height}
-#import bevy_terrain::functions::{compute_coordinate, compute_world_coordinate, compute_blend, compute_tangent_space, lookup_tile, apply_height, high_precision}
-#import bevy_terrain::attachments::{sample_height_mask, sample_surface_gradient}
-#import bevy_terrain::debug::{show_data_lod, show_geometry_lod, show_tile_tree, show_pixels}
-#import bevy_pbr::mesh_view_bindings::view
-#import bevy_pbr::pbr_types::{PbrInput, pbr_input_new}
-#import bevy_pbr::pbr_functions::{calculate_view, apply_pbr_lighting}
+import bevy_terrain::shaders::types::{Blend, Coordinate, WorldCoordinate, AtlasTile, TangentSpace};
+import bevy_terrain::shaders::bindings::{terrain, terrain_view, geometry_tiles, approximate_height};
+import bevy_terrain::shaders::functions::{compute_coordinate, compute_world_coordinate, compute_blend, compute_tangent_space, lookup_tile, apply_height, high_precision};
+import bevy_terrain::shaders::attachments::{sample_height_mask, sample_surface_gradient};
+import bevy_terrain::shaders::debug::{show_data_lod, show_geometry_lod, show_tile_tree, show_pixels};
+import bevy_pbr::render::mesh_view_bindings::view;
+import bevy_pbr::render::pbr_types::{PbrInput, pbr_input_new};
+import bevy_pbr::render::pbr_functions::{calculate_view, apply_pbr_lighting};
 
 struct FragmentInput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) tile_uv: vec2<f32>,
-    @location(1) tile_index: u32,
+    @location(1) @interpolate(flat) tile_index: u32,
     @location(2) view_distance: f32,
     @location(3) height: f32,
 }
@@ -44,52 +43,53 @@ fn fragment_info(input: FragmentInput) -> FragmentInfo{
 }
 
 fn fragment_output(info: ptr<function, FragmentInfo>, output: ptr<function, FragmentOutput>, color: vec4<f32>, surface_gradient: vec3<f32>) {
-    let world_position = vec4<f32>(apply_height((*info).world_coordinate, (*info).height), 1.0);
+    let world_position = vec4<f32>(apply_height(info.world_coordinate, info.height), 1.0);
 
-#ifdef LIGHTING
+    @if(LIGHTING)
     var pbr_input: PbrInput                 = pbr_input_new();
+    @if(LIGHTING)
     pbr_input.material.base_color           = color;
+    @if(LIGHTING)
     pbr_input.material.perceptual_roughness = 1.0;
+    @if(LIGHTING)
     pbr_input.material.reflectance          = vec3<f32>(0.0);
-    pbr_input.frag_coord                    = (*info).clip_position;
+    @if(LIGHTING)
+    pbr_input.frag_coord                    = info.clip_position;
+    @if(LIGHTING)
     pbr_input.world_position                = world_position;
-    pbr_input.world_normal                  = (*info).world_coordinate.normal;
-    pbr_input.N                             = normalize((*info).world_coordinate.normal - surface_gradient);
+    @if(LIGHTING)
+    pbr_input.world_normal                  = info.world_coordinate.normal;
+    @if(LIGHTING)
+    pbr_input.N                             = normalize(info.world_coordinate.normal - surface_gradient);
+    @if(LIGHTING)
     pbr_input.V                             = calculate_view(world_position, pbr_input.is_orthographic);
 
-    (*output).color = apply_pbr_lighting(pbr_input);
-#else
-    (*output).color = color;
-#endif
+    @if(LIGHTING)
+    output.color = apply_pbr_lighting(pbr_input);
+    @if(!LIGHTING)
+    output.color = color;
 }
 
 fn fragment_debug(info: ptr<function, FragmentInfo>, output: ptr<function, FragmentOutput>, tile: AtlasTile, surface_gradient: vec3<f32>) {
-    let normal = normalize((*info).world_coordinate.normal - surface_gradient);
+    let normal = normalize(info.world_coordinate.normal - surface_gradient);
 
-#ifdef SHOW_DATA_LOD
-    (*output).color = show_data_lod((*info).blend, tile);
-#endif
-#ifdef SHOW_GEOMETRY_LOD
-    (*output).color = show_geometry_lod((*info).coordinate, (*info).tile_index);
-#endif
-#ifdef SHOW_TILE_TREE
-    (*output).color = show_tile_tree((*info).coordinate, (*info).world_coordinate);
-#endif
-#ifdef SHOW_PIXELS
-    (*output).color = mix((*output).color, show_pixels(tile), 0.5);
-#endif
-#ifdef SHOW_UV
-    (*output).color = vec4<f32>(tile.coordinate.uv, 0.0, 1.0);
-#endif
-#ifdef SHOW_NORMALS
-    (*output).color = vec4<f32>(normal, 1.0);
-    // (*output).color = vec4<f32>(surface_gradient, 1.0);
-#endif
-#ifdef TEST3
-    if (high_precision((*info).world_coordinate.view_distance)) {
-        (*output).color = mix((*output).color, vec4<f32>(0.3), 0.5);
+    @if(SHOW_DATA_LOD)
+    output.color = show_data_lod(info.blend, tile);
+    @if(SHOW_GEOMETRY_LOD)
+    output.color = show_geometry_lod(info.coordinate, info.tile_index);
+    @if(SHOW_TILE_TREE)
+    output.color = show_tile_tree(info.coordinate, info.world_coordinate);
+    @if(SHOW_PIXELS)
+    output.color = mix(output.color, show_pixels(tile), 0.5);
+    @if(SHOW_UV)
+    output.color = vec4<f32>(tile.coordinate.uv, 0.0, 1.0);
+    @if(SHOW_NORMALS)
+    output.color = vec4<f32>(normal, 1.0);
+    // output.color = vec4<f32>(surface_gradient, 1.0);
+    @if(TEST3)
+    if (high_precision(info.world_coordinate.view_distance)) {
+        output.color = mix(output.color, vec4<f32>(0.3), 0.5);
     }
-#endif
 }
 
 @fragment
